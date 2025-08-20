@@ -17,45 +17,54 @@ HEADERS = {"Token": QASE_API_TOKEN, "accept": "application/json"}
 # -------------------- Funções --------------------
 def get_projects():
     url = f"{QASE_API_URL}/project?limit=100"
-    response = requests.get(url, headers=HEADERS)
-    response.raise_for_status()
-    return response.json()["result"]["entities"]
+    r = requests.get(url, headers=HEADERS)
+    r.raise_for_status()
+    return r.json()["result"]["entities"]
 
 def get_last_test_run_stats(project_code):
     url = f"{QASE_API_URL}/run/{project_code}?limit=1&offset=0&sort=-id"
-    response = requests.get(url, headers=HEADERS)
-    response.raise_for_status()
-    runs = response.json()["result"]["entities"]
+    r = requests.get(url, headers=HEADERS)
+    r.raise_for_status()
+    runs = r.json()["result"]["entities"]
     if not runs:
-        return None
-    return runs[0].get("stats", {})
+        return {}
+    return runs[0].get("stats", {}) or {}
 
 def load_data():
     projects = get_projects()
     if not projects:
-        return pd.DataFrame()  # Sem dados
+        return pd.DataFrame()
 
     metrics = []
     for project in projects:
-        code = project["code"]
-        title = project["title"]
+        code = project.get("code")
+        title = project.get("title", code)
 
-        total_cases = project["counts"]["cases"]
+        # Totais do PROJETO (denominador único)
+        total_cases = int(project.get("counts", {}).get("cases", 0))
 
-        stats = get_last_test_run_stats(code) or {}
-        passed = stats.get("passed", 0)
-        failed = stats.get("failed", 0)
-        blocked = stats.get("blocked", 0)
-        skipped = stats.get("skipped", 0)
-        untested = stats.get("untested", total_cases - (passed + failed + blocked))
+        # Stats do ÚLTIMO RUN (podem cobrir só parte dos casos)
+        stats = get_last_test_run_stats(code)
 
-        executed = passed + failed + blocked
-        cobertura = (executed / total_cases * 100) if total_cases > 0 else 0
-        cobertura = min(round(cobertura, 2), 100)  # Cap 100%
+        passed  = int(stats.get("passed", 0))
+        failed  = int(stats.get("failed", 0))
+        blocked = int(stats.get("blocked", 0))
 
-        total_defects = project["counts"]["defects"]["total"]
-        open_ = project["counts"]["defects"]["open"]
-        resolved = total_defects - open_
+        # Executados = apenas os que tiveram resultado
+        executed_raw = passed + failed + blocked
+        executed = min(executed_raw, total_cases)  # nunca maior que o total do projeto
+
+        # Não executados calculado SEM misturar com "untested"/"skipped" do run
+        nao_executados = max(total_cases - executed, 0)
+
+        # Cobertura em %
+        cobertura = round((executed / total_cases * 100), 2) if total_cases > 0 else 0.0
+
+        # Defeitos
+        defects = project.get("counts", {}).get("defects", {}) or {}
+        total_defects = int(defects.get("total", 0))
+        open_ = int(defects.get("open", 0))
+        resolved = max(total_defects - open_, 0)
 
         metrics.append({
             "Projeto": title,
@@ -64,14 +73,23 @@ def load_data():
             "Passaram": passed,
             "Falharam": failed,
             "Bloqueados": blocked,
-            "Não Executados": untested,
+            "Não Executados": nao_executados,
             "Cobertura (%)": cobertura,
             "Defeitos Totais": total_defects,
             "Resolvidos": resolved,
             "Abertos": open_
         })
 
-    return pd.DataFrame(metrics)
+    # Garantia extra de consistência por linha
+    df = pd.DataFrame(metrics)
+    if not df.empty:
+        df["Executados"] = df[["Executados", "Casos Totais"]].min(axis=1)
+        df["Não Executados"] = (df["Casos Totais"] - df["Executados"]).clip(lower=0)
+        df["Cobertura (%)"] = df.apply(
+            lambda r: round((r["Executados"] / r["Casos Totais"] * 100), 2) if r["Casos Totais"] > 0 else 0.0,
+            axis=1
+        )
+    return df
 
 # -------------------- Streamlit Dashboard --------------------
 st.set_page_config(page_title="Dashboard QA", page_icon="📊", layout="wide")
@@ -98,19 +116,19 @@ else:
     # -------------------- Cards Principais --------------------
     totals = df.sum(numeric_only=True)
     cols = st.columns(3)
-    cols[0].metric("Casos Totais", int(totals["Casos Totais"]))
-    cols[1].metric("Casos Executados", int(totals["Executados"]))
+    cols[0].metric("Casos Totais", int(totals.get("Casos Totais", 0)))
+    cols[1].metric("Casos Executados", int(totals.get("Executados", 0)))
     cols[2].metric("Cobertura Média (%)", round(df["Cobertura (%)"].mean(), 2))
 
     cols = st.columns(3)
-    cols[0].metric("Passaram", int(totals["Passaram"]))
-    cols[1].metric("Falharam", int(totals["Falharam"]))
-    cols[2].metric("Bloqueados", int(totals["Bloqueados"]))
+    cols[0].metric("Passaram", int(totals.get("Passaram", 0)))
+    cols[1].metric("Falharam", int(totals.get("Falharam", 0)))
+    cols[2].metric("Bloqueados", int(totals.get("Bloqueados", 0)))
 
     cols = st.columns(3)
-    cols[0].metric("Não Executados", int(totals["Não Executados"]))
-    cols[1].metric("Defeitos Totais", int(totals["Defeitos Totais"]))
-    cols[2].metric("Defeitos Abertos", int(totals["Abertos"]))
+    cols[0].metric("Não Executados", int(totals.get("Não Executados", 0)))
+    cols[1].metric("Defeitos Totais", int(totals.get("Defeitos Totais", 0)))
+    cols[2].metric("Defeitos Abertos", int(totals.get("Abertos", 0)))
 
     # -------------------- Gráficos --------------------
     st.subheader("📈 Execução de Testes por Projeto")
