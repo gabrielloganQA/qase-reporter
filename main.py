@@ -116,9 +116,12 @@ else:
     # -------------------- Cards Principais --------------------
     totals = df.sum(numeric_only=True)
     cols = st.columns(3)
-    cols[0].metric("Casos Totais", int(totals.get("Casos Totais", 0)))
-    cols[1].metric("Casos Executados", int(totals.get("Executados", 0)))
-    cols[2].metric("Cobertura Média (%)", round(df["Cobertura (%)"].mean(), 2))
+    total_cases = int(totals.get("Casos Totais", 0))
+    total_executed = int(totals.get("Executados", 0))
+    cobertura_global = round((total_executed / total_cases * 100), 2) if total_cases > 0 else 0.0
+    cols[0].metric("Casos Totais", total_cases)
+    cols[1].metric("Casos Executados", total_executed)
+    cols[2].metric("Cobertura Global (%)", cobertura_global)
 
     cols = st.columns(3)
     cols[0].metric("Passaram", int(totals.get("Passaram", 0)))
